@@ -1,4 +1,4 @@
-# Factual recall during LLM post-training
+# Measuring Factual Knowledge
 
 This repository contains code for the anonymous ICLR 2027 submission number 23742. It includes benchmark inputs, generation and judging programs, analyses for the reported results, and plot programs. The submission does not include result files, model checkpoints, or raw rollout pools. Generate outputs with the commands below. Supply model, cache, and output paths at run time.
 
