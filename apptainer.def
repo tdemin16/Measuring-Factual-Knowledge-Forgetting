@@ -1,0 +1,52 @@
+Bootstrap: docker
+From: vllm/vllm-openai:v0.23.0-cu129-ubuntu2404
+
+%labels
+    Base vllm/vllm-openai:v0.23.0-cu129-ubuntu2404
+    vLLM 0.23.0
+    Torch 2.11.0
+    TorchVision 0.26.0
+
+%environment
+    export PYTHONUNBUFFERED=1
+    export UV_PROJECT_ENVIRONMENT=/opt/fkr/.venv
+    export VIRTUAL_ENV=/opt/fkr/.venv
+    export PATH="/opt/fkr/.venv/bin:${PATH}"
+    export HF_HOME="${HF_HOME:-/tmp/huggingface}"
+    export TRANSFORMERS_CACHE="${TRANSFORMERS_CACHE:-/tmp/huggingface}"
+
+%files
+    pyproject.toml /opt/fkr/pyproject.toml
+    uv.lock /opt/fkr/uv.lock
+    README.md /opt/fkr/README.md
+
+%post
+    python3 -m pip install --upgrade pip setuptools wheel
+    python3 -m pip install --upgrade uv
+    python3 -m pip uninstall -y flash-attn flash_attn || true
+    cd /opt/fkr
+    python3 -m venv --system-site-packages /opt/fkr/.venv
+    UV_PROJECT_ENVIRONMENT=/opt/fkr/.venv uv sync \
+        --active \
+        --frozen \
+        --no-dev \
+        --no-install-project \
+        --no-install-package vllm \
+        --no-install-package torch \
+        --no-install-package torchaudio \
+        --no-install-package torchvision
+    /opt/fkr/.venv/bin/python -c "import torch, vllm; print(torch.__version__, torch.version.cuda, vllm.__version__)"
+    mkdir -p /workspace/fkr
+
+%runscript
+    exec /bin/bash "$@"
+
+%help
+    Docker build path:
+        docker build -t fkr-vllm:0.23.0-cu129 .
+
+    Direct Apptainer build path:
+        apptainer build fkr-vllm-0.23.0-cu129.sif apptainer.def
+
+    Run with NVIDIA GPU passthrough:
+        apptainer exec --nv --bind "$PWD":/workspace/fkr --pwd /workspace/fkr fkr-vllm-0.23.0-cu129.sif python -c "import torch, vllm; print(torch.__version__, torch.version.cuda, vllm.__version__)"

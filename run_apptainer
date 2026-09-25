@@ -1,0 +1,40 @@
+#!/bin/bash
+set -euo pipefail
+
+APPTAINER_BIN="${APPTAINER:-}"
+if [[ -z "$APPTAINER_BIN" ]]; then
+    if command -v apptainer >/dev/null 2>&1; then
+        APPTAINER_BIN="$(command -v apptainer)"
+    else
+        echo "Could not find apptainer. Set APPTAINER=/path/to/apptainer or add it to PATH." >&2
+        exit 127
+    fi
+fi
+
+if [[ $# -eq 0 ]]; then
+    echo "Usage: $0 <command|script.py> [args...]" >&2
+    exit 2
+fi
+
+if [[ "$1" == "torchrun" ]]; then
+    shift
+    APPTAINER_ARGS=(python -m torch.distributed.run "$@")
+elif [[ "$1" == *.py ]]; then
+    APPTAINER_ARGS=(python "$@")
+else
+    APPTAINER_ARGS=("$@")
+fi
+
+IMAGE="${FKR_IMAGE:-fkr-vllm-0.23.0-cu129.sif}"
+APPTAINER_BIND_ARGS=(--bind "$PWD":/workspace/fkr)
+for bind_path in "${TMPDIR:-}" "${FKR_CACHE_PARENT:-}"; do
+    if [[ -n "$bind_path" && -e "$bind_path" ]]; then
+        APPTAINER_BIND_ARGS+=(--bind "$bind_path:$bind_path")
+    fi
+done
+
+"$APPTAINER_BIN" exec --nv \
+    "${APPTAINER_BIND_ARGS[@]}" \
+    --pwd /workspace/fkr \
+    "$IMAGE" \
+    "${APPTAINER_ARGS[@]}"
