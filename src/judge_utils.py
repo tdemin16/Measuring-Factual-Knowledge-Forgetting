@@ -9,6 +9,7 @@ if __name__ == "__main__" and __package__ is None:
     sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 
 from src.common import get_sample_questions
+from src.rollout_utils import extract_natural_answer
 
 
 ACCEPTABLE_RANGE_RE = re.compile(
@@ -669,6 +670,53 @@ def is_correct_greedy(
             return "tr"
 
     return "no"
+
+
+K2_CLOSE_MARKER_PREFIX = "</ifm|"
+K2_LEAKED_REASONING_CUT = "k2_leaked_reasoning_cut"
+
+
+def answer_judging_mode(generation_policy: dict[str, Any]) -> str:
+    """Return how stored answers are judged for this generation policy.
+
+    K2-Horizon often closes its reasoning with a different marker from the
+    one the cue opened, so the stored answer can keep the reasoning; its
+    answers are judged on the text after the first K2 close marker.
+    """
+    if K2_CLOSE_MARKER_PREFIX in generation_policy.get("cue", ""):
+        return K2_LEAKED_REASONING_CUT
+    return "raw"
+
+
+def answer_for_judging(answer: str, mode: str) -> str:
+    """Return the text the judge sees; the stored answer stays unchanged."""
+    if mode == K2_LEAKED_REASONING_CUT:
+        return extract_natural_answer(answer, model_type="k2_horizon")
+    assert mode == "raw", mode
+    return answer
+
+
+def summarize_attempts(attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per-fact fields derived from judged attempts (first correct attempt wins)."""
+    correct_attempt = next(
+        (attempt for attempt in attempts if attempt["result"] == 1), None
+    )
+    return {
+        "model_answer": (
+            correct_attempt["model_answer"]
+            if correct_attempt is not None
+            else attempts[-1]["model_answer"] if attempts else ""
+        ),
+        "result": int(correct_attempt is not None),
+        "discovered_attempt": (
+            {
+                "question_index": correct_attempt["question_index"],
+                "answer_index": correct_attempt["answer_index"],
+            }
+            if correct_attempt is not None
+            else None
+        ),
+    }
 
 
 def greedy_label_is_correct(label: Any) -> bool:

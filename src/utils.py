@@ -1,7 +1,6 @@
 import os
+from dataclasses import dataclass
 from typing import Any, TypeVar, cast
-
-import torch.distributed as dist
 
 T = TypeVar("T")
 
@@ -33,6 +32,13 @@ def get_rank() -> int:
     function reads ``RANK`` so non-initialized setup code can still shard work in a
     launcher-compatible way.
     """
+    try:
+        import torch.distributed as dist
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("torch", "torch.distributed"):
+            raise
+        return int(os.environ.get("RANK", "0"))
+
     if dist.is_available() and dist.is_initialized():
         return dist.get_rank()
     return int(os.environ.get("RANK", "0"))
@@ -55,10 +61,73 @@ def gather_objects(obj: T) -> list[T]:
     The return order follows distributed rank order, letting rank zero merge
     sharded generation or judging results deterministically.
     """
+    import torch.distributed as dist
+
     cpu_group = get_world_cpu_group()
     gathered: list[Any] = [None for _ in range(dist.get_world_size(group=cpu_group))]
     dist.all_gather_object(gathered, obj, group=cpu_group)
     return cast(list[T], gathered)
+
+
+@dataclass(frozen=True)
+class ParallelLayout:
+    """Resolved vLLM engine layout over a Ray cluster.
+
+    ``num_engines`` is the data-parallel degree: independent engines that each
+    own ``gpus_per_engine = TP * PP`` GPUs. ``use_placement_groups`` is true
+    when an engine needs vLLM's Ray executor (pipeline parallelism), so each
+    engine must reserve its GPUs through a dedicated placement group.
+    """
+
+    num_engines: int
+    gpus_per_engine: int
+    use_placement_groups: bool
+
+
+def resolve_parallel_layout(
+    total_gpus: int,
+    gpus_per_node: int,
+    tensor_parallel_size: int,
+    pipeline_parallel_size: int = 1,
+    num_engines: int | None = None,
+) -> ParallelLayout:
+    """Validate TP x PP against the cluster and derive the DP engine count.
+
+    Tensor parallelism must stay inside one node, and pipeline stages may span
+    nodes. Without an explicit ``num_engines``, data parallelism fills the
+    cluster, so DP > 1 only when ``TP * PP < total_gpus``.
+    """
+    if min(total_gpus, gpus_per_node, tensor_parallel_size, pipeline_parallel_size) <= 0:
+        raise ValueError("GPU counts and parallel sizes must be positive")
+    if tensor_parallel_size > gpus_per_node:
+        raise ValueError(
+            f"tensor_parallel_size={tensor_parallel_size} exceeds the "
+            f"{gpus_per_node} GPUs on one node"
+        )
+    if gpus_per_node % tensor_parallel_size:
+        raise ValueError(
+            f"gpus_per_node={gpus_per_node} is not divisible by "
+            f"tensor_parallel_size={tensor_parallel_size}"
+        )
+    gpus_per_engine = tensor_parallel_size * pipeline_parallel_size
+    if total_gpus % gpus_per_engine:
+        raise ValueError(
+            f"total_gpus={total_gpus} is not divisible by "
+            f"TP*PP={gpus_per_engine}"
+        )
+    max_engines = total_gpus // gpus_per_engine
+    if num_engines is None:
+        num_engines = max_engines
+    if num_engines <= 0 or num_engines > max_engines:
+        raise ValueError(
+            f"num_engines={num_engines} needs {num_engines * gpus_per_engine} "
+            f"GPUs but only {total_gpus} are available"
+        )
+    return ParallelLayout(
+        num_engines=num_engines,
+        gpus_per_engine=gpus_per_engine,
+        use_placement_groups=pipeline_parallel_size > 1,
+    )
 
 
 def format_status_box(message: str) -> str:

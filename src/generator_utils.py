@@ -1,11 +1,14 @@
+from __future__ import annotations
+
 import copy
 import json
 import os
 import random
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from transformers import AutoTokenizer
+if TYPE_CHECKING:
+    from transformers import AutoTokenizer
 
 
 def build_greedy_first_sampling_params(

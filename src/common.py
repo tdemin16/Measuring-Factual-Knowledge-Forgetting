@@ -1,13 +1,15 @@
+from __future__ import annotations
+
 import json
 import os
 import sys
 from argparse import (ArgumentParser, BooleanOptionalAction, _StoreFalseAction,
                       _StoreTrueAction)
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from transformers import AutoTokenizer
-from vllm import LLM, SamplingParams
-from vllm.lora.request import LoRARequest
+if TYPE_CHECKING:
+    from vllm import LLM, SamplingParams
+    from vllm.lora.request import LoRARequest
 
 PRIMARY_SAMPLE_KEYS = (
     "id",
@@ -57,6 +59,35 @@ def flatten_olmo3_rope_parameters(config: Any) -> Any:
         key: value for key, value in flattened.items() if key != "rope_theta"
     }
     return config
+
+
+# K2-Horizon's remote-code config ships a TP plan but no PP plan, which vLLM's
+# Transformers backend needs to split the model into pipeline stages. The
+# model uses the standard decoder layout, and each decoder layer returns a
+# plain hidden-state tensor, matching vLLM's pass-through stub for skipped
+# modules. vLLM only reads the plan's keys and their order.
+K2_HORIZON_PP_PLAN = {
+    "embed_tokens": (["input_ids"], ["inputs_embeds"]),
+    "layers": (["hidden_states", "attention_mask"], ["hidden_states"]),
+    "norm": (["hidden_states"], ["hidden_states"]),
+}
+
+
+def add_k2_horizon_pp_plan(config: Any) -> Any:
+    """Attach a pipeline-parallel plan to K2-Horizon configs that lack one."""
+    if getattr(config, "model_type", None) != "k2_horizon":
+        return config
+    if not getattr(config, "base_model_pp_plan", None):
+        config.base_model_pp_plan = {
+            name: (list(inputs), list(outputs))
+            for name, (inputs, outputs) in K2_HORIZON_PP_PLAN.items()
+        }
+    return config
+
+
+def normalize_hf_config(config: Any) -> Any:
+    """Apply all model-specific config fixes needed before vLLM loads a model."""
+    return add_k2_horizon_pp_plan(flatten_olmo3_rope_parameters(config))
 
 
 def child_args(args, stage, filename, parser: ArgumentParser):
@@ -127,6 +158,14 @@ def child_args(args, stage, filename, parser: ArgumentParser):
     return cmd
 
 
+# Plain-text stop strings added for answer generation. They guard against
+# few-shot and chat-template bleed in the answer, but they also occur in
+# ordinary reasoning (e.g. "**Formulate the Answer:**"), where they truncate
+# thinking before its close marker. ``generate_bounded_rollouts`` can defer
+# them until after reasoning.
+ANSWER_TEXT_STOPS = ("Question:", "Answer:", "assistant", "_end", "_start")
+
+
 def load_model(
     model_name: str,
     max_model_len: int,
@@ -142,13 +181,17 @@ def load_model(
     because their output format is controlled by the judge prompt and caller-set
     sampling parameters.
     """
+    from transformers import AutoTokenizer
+    from vllm import LLM
+    from vllm.lora.request import LoRARequest
+
     is_lora = "lora" in model_name
     lora_request = None
     if is_lora:
         lora_request = LoRARequest("lora_modules", 1, model_name)
         # /path/to/model_name/checkpoint-X
         model_name = model_name.split("/")[-2].replace("__", "/")
-    llm_kwargs.setdefault("hf_overrides", flatten_olmo3_rope_parameters)
+    llm_kwargs.setdefault("hf_overrides", normalize_hf_config)
     model = LLM(
         model_name,
         max_model_len=max_model_len,
@@ -165,14 +208,11 @@ def load_model(
     if not is_judge:
         sampling_params.stop = [
             *(sampling_params.stop or []),
-            "Question:",
-            "Answer:",
+            *ANSWER_TEXT_STOPS[:2],
             "</s>",
             "<|im_end|>",
             "<|endoftext|>",
-            "assistant",
-            "_end",
-            "_start",
+            *ANSWER_TEXT_STOPS[2:],
         ]
     return model, tokenizer, sampling_params, lora_request
 

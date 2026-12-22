@@ -6,8 +6,6 @@ from typing import Any
 
 os.environ.setdefault("VLLM_ALLOW_INSECURE_SERIALIZATION", "1")
 
-import ray
-
 from src.common import build_prompt_indices, load_model
 from src.compact_rollout_results import (
     finalize_correctness_result,
@@ -238,6 +236,8 @@ def apply_batch_result(
 
 
 def generation_main(args):
+    import ray
+
     dataset = load_dataset(args.data_dir, args.dataset)
     if args.debug:
         dataset = dataset[:10]

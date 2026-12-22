@@ -6,6 +6,7 @@ import copy
 from typing import Any
 
 from src.common import (
+    ANSWER_TEXT_STOPS,
     K2_REASONING_TERMINATORS,
     REASONING_TERMINATORS,
     strip_think,
@@ -89,15 +90,32 @@ def generation_policy(
     enable_thinking: bool,
     model_type: str | None = None,
     prompt: str | None = None,
+    defer_text_stops: bool = False,
 ) -> dict[str, Any]:
-    """Build stable metadata identifying a rollout policy."""
-    return {
+    """Build stable metadata identifying a rollout policy.
+
+    ``deferred_text_stops`` is recorded only when enabled, so policies of
+    earlier results are unchanged.
+    """
+    policy: dict[str, Any] = {
         "schema_version": GENERATION_POLICY_SCHEMA_VERSION,
         "phase_one_max_tokens": int(phase_one_max_tokens),
         "final_answer_max_tokens": int(final_answer_max_tokens),
         "enable_thinking": bool(enable_thinking),
         "cue": final_answer_cue(enable_thinking, model_type, prompt),
     }
+    if defer_text_stops:
+        policy["deferred_text_stops"] = list(ANSWER_TEXT_STOPS)
+    return policy
+
+
+def truncate_at_stops(text: str, stops: list[str] | tuple[str, ...]) -> str:
+    """Cut text at the earliest stop string, as vLLM would, and strip it."""
+    cut = min(
+        (index for stop in stops if (index := text.find(stop)) != -1),
+        default=len(text),
+    )
+    return text[:cut].strip()
 
 
 def status_summary(
@@ -173,20 +191,33 @@ def generate_bounded_rollouts(
     model_type: str | None = None,
     lora_request: Any = None,
     use_tqdm: bool = False,
+    defer_text_stops: bool = False,
 ) -> tuple[list[list[str]], dict[str, int | float], int]:
     """Generate rollouts, force-finalizing only phase-one length stops.
 
     ``model_input`` is already expanded to one prompt per rollout, and the
     aligned sampling-parameter list contains each rollout's original seed and
     sampling configuration.
+
+    With ``defer_text_stops``, the plain-text stops in ``ANSWER_TEXT_STOPS``
+    are removed from phase one, so they cannot end generation inside
+    reasoning, and are applied to the extracted natural answer instead. The
+    forced-final continuation already starts after reasoning and keeps them.
     """
     if len(model_input) != len(sampling_params):
         raise ValueError("Expected one sampling configuration per rollout.")
 
     phase_one_params = [copy.deepcopy(params) for params in sampling_params]
+    deferred_stops: list[list[str]] = []
     for params in phase_one_params:
         params.max_tokens = phase_one_max_tokens
         params.n = 1
+        stops = list(getattr(params, "stop", None) or [])
+        if defer_text_stops:
+            deferred_stops.append([s for s in stops if s in ANSWER_TEXT_STOPS])
+            params.stop = [s for s in stops if s not in ANSWER_TEXT_STOPS]
+        else:
+            deferred_stops.append([])
 
     phase_one_outputs = _generate(
         model,
@@ -232,9 +263,13 @@ def generate_bounded_rollouts(
             continuation_indexes.append(index)
             continue
 
-        answer = extract_natural_answer(
-            raw_text, model_type=model_type, prompt=model_input[index]
-        )
+        prompt = model_input[index]
+        if deferred_stops[index] and model_type == "k2_horizon":
+            # K2 can emit a different close marker from the one in its prompt.
+            prompt = None
+        answer = extract_natural_answer(raw_text, model_type=model_type, prompt=prompt)
+        if deferred_stops[index]:
+            answer = truncate_at_stops(answer, deferred_stops[index])
         answers[index] = [answer]
         statuses[index] = [
             NATURAL_FINISHED if answer else INVALID_EMPTY

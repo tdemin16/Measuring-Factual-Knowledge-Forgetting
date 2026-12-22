@@ -4,11 +4,14 @@ from argparse import ArgumentParser
 
 from src.common import load_model, process_input
 from src.judge_utils import (
+    answer_for_judging,
+    answer_judging_mode,
     flatten_questions_answers,
     greedy_label_is_correct,
     is_correct_greedy,
     postprocess_judge_results,
     prepare_judge_input,
+    summarize_attempts,
     truncate_for_judge,
 )
 from src.utils import (
@@ -25,6 +28,7 @@ def write_judged_results(
     generation,
     flat_dataset,
     flat_answers,
+    judged_answers,
     flat_indexes,
     results_by_index,
     judge_didnt_finish,
@@ -40,7 +44,7 @@ def write_judged_results(
     ):
         result, judge_label = results_by_index[index]
         greedy_label = is_correct_greedy(
-            flat_answers[index],
+            judged_answers[index],
             dataset[sample_index]["answer"],
             dataset[sample_index],
         )
@@ -58,33 +62,8 @@ def write_judged_results(
 
     samples = []
     for sample, attempts in zip(dataset, attempts_by_sample):
-        correct_attempt = next(
-            (attempt for attempt in attempts if attempt["result"] == 1), None
-        )
-        result = 1 if correct_attempt is not None else 0
-        discovered_attempt = (
-            {
-                "question_index": correct_attempt["question_index"],
-                "answer_index": correct_attempt["answer_index"],
-            }
-            if correct_attempt is not None
-            else None
-        )
-        model_answer = (
-            correct_attempt["model_answer"]
-            if correct_attempt is not None
-            else attempts[-1]["model_answer"] if attempts else ""
-        )
-
         result_sample = dict(sample)
-        result_sample.update(
-            {
-                "model_answer": model_answer,
-                "result": result,
-                "discovered_attempt": discovered_attempt,
-                "attempts": attempts,
-            }
-        )
+        result_sample.update({**summarize_attempts(attempts), "attempts": attempts})
         samples.append(result_sample)
 
     passthrough = {
@@ -109,6 +88,7 @@ def write_judged_results(
                 "num_rollouts": num_rollouts,
                 **passthrough,
                 "aggregation": aggregation,
+                "answer_judging": answer_judging_mode(generation["generation_policy"]),
             },
             fp,
         )
@@ -116,6 +96,12 @@ def write_judged_results(
 
 
 def judge_main(args):
+    # Exact-match judging runs on rank 0 only. Other ranks must exit before
+    # reading the file: rank 0 may already have replaced it with the judged
+    # schema (no "dataset" key), which happens on small or debug runs.
+    if not args.use_llm_as_judge and args.rank != 0:
+        return
+
     with open(args.result_path, "r", encoding="utf-8") as fp:
         generation = json.load(fp)
 
@@ -136,16 +122,15 @@ def judge_main(args):
         answers_by_sample,
         num_rollouts,
     )
+    judging_mode = answer_judging_mode(generation["generation_policy"])
+    judged_answers = [answer_for_judging(answer, judging_mode) for answer in flat_answers]
 
     if not args.use_llm_as_judge:
-        if args.rank != 0:
-            return
-
         results_by_index = {}
         for index, (sample_index, _, _) in enumerate(flat_indexes):
             # TODO: Handle numbers and other stuff for ikp
             greedy_label = is_correct_greedy(
-                flat_answers[index],
+                judged_answers[index],
                 dataset[sample_index]["answer"],
                 dataset[sample_index],
             )
@@ -159,6 +144,7 @@ def judge_main(args):
             generation,
             flat_dataset,
             flat_answers,
+            judged_answers,
             flat_indexes,
             results_by_index,
             judge_didnt_finish=0,
@@ -181,7 +167,7 @@ def judge_main(args):
         truncate_for_judge(
             answer, tokenizer, args.judge_max_model_len - args.judge_max_tokens
         )
-        for answer in flat_answers
+        for answer in judged_answers
     ]
 
     judge_input = prepare_judge_input(
@@ -230,6 +216,7 @@ def judge_main(args):
         generation,
         flat_dataset,
         flat_answers,
+        judged_answers,
         flat_indexes,
         results_by_index,
         judge_didnt_finish,

@@ -1,0 +1,51 @@
+Bootstrap: docker
+From: vllm/vllm-openai:v0.32.0-cu129-ubuntu2404
+
+# Inference-only image for models that need native vLLM support added after
+# 0.23.0 (K2-Horizon MoE checkpoints, native model since v0.30.0; partial-RoPE
+# weight fold since v0.32.0). The default experiment image stays
+# fkr-vllm-0.23.0-cu129.sif (apptainer.def). Select this one with FKR_IMAGE.
+#
+# Unlike apptainer.def, this image does not `uv sync` the project lock: the
+# lock pins torch/transformers/vllm for 0.23.0 and would shadow the versions
+# vLLM 0.32.0 ships with. Only the extra imports needed by post_trained.py,
+# judge.py, and src/ are installed, constrained to the base image's versions.
+
+%labels
+    Base vllm/vllm-openai:v0.32.0-cu129-ubuntu2404
+    vLLM 0.32.0
+
+%environment
+    export PYTHONUNBUFFERED=1
+    export VIRTUAL_ENV=/opt/fkr/.venv
+    export PATH="/opt/fkr/.venv/bin:${PATH}"
+    export HF_HOME="${HF_HOME:-/tmp/huggingface}"
+    export TRANSFORMERS_CACHE="${TRANSFORMERS_CACHE:-/tmp/huggingface}"
+
+%post
+    mkdir -p /opt/fkr /workspace/fkr
+    python3 -m pip install --upgrade uv
+    python3 -m venv --system-site-packages /opt/fkr/.venv
+    # Pin everything already in the base image so extra installs cannot
+    # upgrade or downgrade vLLM's dependency set.
+    python3 -m pip freeze | grep -vE '^(-e |.* @ )' > /opt/fkr/base-constraints.txt
+    uv pip install \
+        --python /opt/fkr/.venv/bin/python \
+        --constraint /opt/fkr/base-constraints.txt \
+        dateparser math-verify sympy safetensors
+    # Text inference does not use this optional audio package. Removing it
+    # avoids importing a CUDA 13 build against the CUDA 12.9 runtime.
+    python3 -m pip uninstall -y torchcodec
+    /opt/fkr/.venv/bin/python -c "import torch, vllm, ray, transformers, dateparser, math_verify; print(torch.__version__, torch.version.cuda, vllm.__version__, ray.__version__, transformers.__version__)"
+    /opt/fkr/.venv/bin/python -c "from vllm import LLM"
+    /opt/fkr/.venv/bin/python -c "import importlib.util as u; assert u.find_spec('vllm.model_executor.models.k2_horizon'), 'no native K2-Horizon model'; print('native K2-Horizon model present')"
+
+%runscript
+    exec /bin/bash "$@"
+
+%help
+    Build the image:
+        apptainer build fkr-vllm-0.32.0-cu129.sif apptainer-vllm-0.32.def
+
+    Select it for run_apptainer:
+        export FKR_IMAGE="$PWD/fkr-vllm-0.32.0-cu129.sif"

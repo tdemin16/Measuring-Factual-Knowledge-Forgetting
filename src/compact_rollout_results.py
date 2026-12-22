@@ -24,9 +24,14 @@ def score_batch_answers(
     prompt_indices: list[tuple[int, int, int]],
     num_rollouts: int,
     result: dict[str, Any],
+    judging_mode: str = "raw",
 ) -> list[int]:
     """Store exact-match bits from a generated batch without persisting answers."""
-    from src.judge_utils import greedy_label_is_correct, is_correct_greedy
+    from src.judge_utils import (
+        answer_for_judging,
+        greedy_label_is_correct,
+        is_correct_greedy,
+    )
 
     completed = []
     for prompt_index, answers in zip(
@@ -39,7 +44,7 @@ def score_batch_answers(
             slot_index = question_index * num_rollouts + rollout_index
             answer = answers[rollout_index] if rollout_index < len(answers) else ""
             label = is_correct_greedy(
-                answer,
+                answer_for_judging(answer, judging_mode),
                 dataset[sample_index]["answer"],
                 dataset[sample_index],
             )
@@ -100,7 +105,11 @@ def compact_samples(
 
 
 def is_complete_correctness_result(
-    path: str | Path, num_rollouts: int, rollout_offset: int
+    path: str | Path,
+    num_rollouts: int,
+    rollout_offset: int,
+    *,
+    defer_text_stops: bool | None = None,
 ) -> bool:
     """Return whether a finalized correctness-only artifact can be reused."""
     result_path = Path(path)
@@ -108,13 +117,29 @@ def is_complete_correctness_result(
         return False
     with result_path.open("r", encoding="utf-8") as fp:
         payload = json.load(fp)
-    return (
+    complete = (
         isinstance(payload.get("samples"), list)
         and payload.get("complete") is True
         and payload.get("stores_model_answers") is False
         and int(payload.get("num_rollouts", -1)) == num_rollouts
         and int(payload.get("rollout_offset", 0)) == rollout_offset
     )
+    if not complete or defer_text_stops is None:
+        return complete
+
+    from src.judge_utils import answer_judging_mode
+
+    policy = payload.get("generation_policy", {})
+    mode = answer_judging_mode(policy)
+    if (
+        bool(policy.get("deferred_text_stops")) != defer_text_stops
+        or payload.get("answer_judging", "raw") != mode
+    ):
+        raise ValueError(
+            "The existing correctness-only artifact uses a different generation "
+            "or judging policy. Choose a different output directory."
+        )
+    return True
 
 
 def finalize_correctness_result(path: str | Path) -> None:
@@ -180,6 +205,8 @@ def merge_compact_rollout_blocks(
     for key in ("generation_policy", "few_shots"):
         if prefix.get(key) != suffix.get(key):
             raise ValueError(f"Rollout blocks disagree on {key}.")
+    if prefix.get("answer_judging", "raw") != suffix.get("answer_judging", "raw"):
+        raise ValueError("Rollout blocks disagree on answer_judging.")
     if len(prefix.get("samples", [])) != len(suffix.get("samples", [])):
         raise ValueError("Rollout blocks contain different sample counts.")
 
