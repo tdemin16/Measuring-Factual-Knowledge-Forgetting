@@ -1,160 +1,151 @@
 # Did Your LLM Really Forget? Measuring Factual Recall During LLM Post-Training
 
-This repository contains code for the anonymous ICLR 2027 submission number 23742. It includes benchmark inputs, generation and judging programs, analyses for the reported results, and plot programs. The submission does not include result files, model checkpoints, or raw rollout pools. Generate outputs with the commands below. Supply model, cache, and output paths at run time.
+This repository evaluates factual recall across language model checkpoints. It includes the three benchmark inputs, generation and judging code, statistical analyses, and plotting scripts. Model weights, rollout pools, and generated results are separate.
 
-## Build the Apptainer image
+- For the checkpoint trajectories and stationary null, start with [128-rollout trajectories](#128-rollout-trajectories).
+- For recovery, certified loss, and thinking-mode comparisons, see [1,024-rollout endpoints](#1024-rollout-endpoints).
+- For the four-stage comparison, see [K2-Horizon at 375B](#k2-horizon-at-375b).
 
-On a Linux system with Apptainer, internet access, and enough disk space for the CUDA/Python dependencies, run from this directory:
+## Environment
+
+Run commands from the repository root. Generation requires NVIDIA GPUs and a compatible driver. On Linux, build the default Apptainer image and check the environment with
 
 ```bash
 apptainer build --fakeroot fkr-vllm-0.23.0-cu129.sif apptainer.def
-```
-
-On a system that supports privileged builds, `sudo apptainer build fkr-vllm-0.23.0-cu129.sif apptainer.def` is another option. The definition starts from `vllm/vllm-openai:v0.23.0-cu129-ubuntu2404` and installs the locked Python environment from `uv.lock`. A CUDA-capable NVIDIA GPU and a compatible host driver are needed to run model jobs. Check the image with:
-
-```bash
 ./run_apptainer python -c 'import torch, vllm; print(torch.__version__, vllm.__version__)'
 ```
 
-`run_apptainer` binds the current directory to `/workspace/fkr`, passes through NVIDIA GPUs, and runs the command in that directory. Set `APPTAINER` if the executable is outside `PATH`, `FKR_IMAGE` to use another image path, and `FKR_CACHE_PARENT` to bind a separate model cache directory. To persist Hugging Face downloads there, also set `HF_HOME` to a directory under `FKR_CACHE_PARENT`. Run the wrapper from the repository root.
+The wrapper binds the repository at `/workspace/fkr`. Set `FKR_CACHE_PARENT` to bind a separate model directory, `HF_HOME` to a cache inside it, and `FKR_IMAGE` to select a different image. For multi-node jobs, start Ray inside your allocation and pass `--ray_address auto`. Set `--num_engines` explicitly when using tensor or pipeline parallelism.
 
-## Run jobs
-
-Obtain the model checkpoints listed in Appendix A.1 of the paper from their public model repositories, or supply local checkpoint paths. The evaluation datasets are under `data/`. Pass a checkpoint-family directory to `--output_dir`; the programs append the dataset name and write one file per model or checkpoint. The following example uses one GPU and EntityQuestions:
+For CPU analysis, use Python 3.12. The commands below use the wrapper for generation and plain Python for analysis. You can also replace `python` with `./run_apptainer python` inside a GPU allocation.
 
 ```bash
-./run_apptainer base.py \
-  --model allenai/Olmo-3-1025-7B \
-  --dataset entity_questions \
-  --num_rollouts 128 \
-  --num_engines 1 \
-  --output_dir results/results_olmo_checkpoints
-
-./run_apptainer post_trained.py \
-  --model allenai/Olmo-3-7B-Think \
-  --dataset entity_questions \
-  --num_rollouts 128 \
-  --num_engines 1 \
-  --output_dir results/results_olmo_checkpoints
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install numpy scipy matplotlib scienceplots dateparser math-verify
 ```
 
-Set `--tensor_parallel_size` and `--num_engines` to match the GPUs available to the job. Use `--model` with a local path for intermediate checkpoints, and repeat the post-training command for every selected checkpoint. Run `./run_apptainer base.py --help` or `./run_apptainer post_trained.py --help` for the full options, including generation lengths, judging, and resume controls. The paper uses 128 rollouts for checkpoint trajectories; its recovery experiment increases the rollout pool to 1024. The full paper settings and checkpoint selection are in Appendix A.
+## 128-rollout trajectories
 
-On a Slurm cluster, request a GPU allocation using the site's normal resource options and run the same commands within it. For example, within an existing allocation:
+Evaluate each row of [checkpoints.tsv](checkpoints.tsv) on `entity_questions`, `simpleqa_verified`, and `ikp`. The list gives the exact output order and filenames for 24 Olmo, 15 SmolLM3, and 16 K2-Horizon checkpoints. The model revisions are described in Appendix A.1. Use `base.py` for files ending in `.base.json` and `post_trained.py` for `.post_trained.json`, including K2 mid-training.
+
+The programs append the dataset directory. A Hugging Face model ID becomes a filename with `/` replaced by `__`. An absolute checkpoint path uses its last directory name, so preserve the checkpoint names and leading zeros in the list. Each question gets one greedy rollout followed by 127 stochastic rollouts. Keep answer text for the audit and K2 analyses.
 
 ```bash
-srun ./run_apptainer post_trained.py \
-  --model /path/to/checkpoint \
-  --dataset simpleqa_verified \
-  --num_rollouts 128 \
-  --num_engines 1 \
-  --output_dir results/results_olmo_checkpoints
+python_args=(--dataset entity_questions --num_rollouts 128 --num_engines 1
+  --max_model_len 40960 --phase_one_max_tokens 32768 --final_answer_max_tokens 128
+  --few_shots 3 --store_model_answers true --output_dir results/results_olmo_checkpoints)
+./run_apptainer base.py --model allenai/Olmo-3-1025-7B "${python_args[@]}"
+./run_apptainer post_trained.py --model allenai/Olmo-3-7B-Think "${python_args[@]}"
 ```
 
-No scheduler submission scripts or cluster account settings are included. For multi-node Ray jobs, start a Ray cluster in the allocation and pass its address with `--ray_address`; the Python entry points support that option. The job launcher and resource request depend on the site.
+Use these values for `--max_model_len` and `--phase_one_max_tokens`. The thinking flag controls the chat template. Olmo-Think reasons with its native template even when the flag is false.
 
-## Reproduce the paper figures
+| Model | Context | First phase | Additional post-training flags |
+| --- | ---: | ---: | --- |
+| Olmo-3-7B | 40960 | 32768 | `--enable_thinking false` |
+| SmolLM3-3B | 32768 | 28672 | `--enable_thinking false` |
+| K2-Horizon-7B | 40960 | 32768 | `--enable_thinking false --reasoning_effort low --max_num_seqs 32` |
+| Qwen3.5-35B-A3B base | 32768 | 24576 | — |
+| Qwen3.5-35B-A3B final | 40960 | 32768 | `--enable_thinking true --defer_reasoning_stops true` |
 
-Run these commands from the repository root with `./run_apptainer`. Intermediate JSON files, PDFs, and PNGs are written under `results/`. Figure numbers refer to the submitted paper.
-
-### 1. Generate 128-rollout checkpoint trajectories
-
-For Olmo-3-7B, SmolLM3-3B, and K2-Horizon-7B, evaluate the base model and **every** post-training checkpoint listed in Appendix A.1 on each of `entity_questions`, `simpleqa_verified`, and `ikp`. Use `base.py` for the base model and `post_trained.py` for later checkpoints, always with `--num_rollouts 128`. Set `--output_dir` to the family root: `results/results_olmo_checkpoints`, `results/results_smollm3_checkpoints`, or `results/results_k2_horizon_checkpoints`. The programs append the dataset directory and name each JSON file after the model. For example:
-
-```bash
-./run_apptainer base.py --model allenai/Olmo-3-1025-7B \
-  --dataset entity_questions --num_rollouts 128 --num_engines 1 \
-  --output_dir results/results_olmo_checkpoints
-./run_apptainer post_trained.py --model /path/to/olmo/checkpoint \
-  --dataset entity_questions --num_rollouts 128 --num_engines 1 \
-  --output_dir results/results_olmo_checkpoints
-```
-
-Repeat the post-training command for every checkpoint, then repeat for the other datasets and model families. A base/final pair alone cannot produce a trajectory figure. If a job was split into rollout blocks, combine its files with `scripts/merge_rollout_blocks.py` before analysis. Once all checkpoint JSON files are complete, create one `trend.json` per family and dataset:
+After all 55 checkpoints are complete on each dataset, run the following before adding the larger endpoint pools. The first command writes nine `trend.json` files.
 
 ```bash
-./run_apptainer analysis/trend.py --directory results --all
-```
-
-These nine trend summaries are the inputs for Figures 2–4 and 8–9.
-
-| Plot | After generating `trend.json`, run | PDF output |
-| --- | --- | --- |
-| Figure 2: individual recall relative to each fact's minimum | `./run_apptainer plots/trend.py --directory results --all --plot delta-from-min` | `results/fact_recall_accuracy_delta_from_min.pdf` |
-| Figure 3: aggregate factual accuracy | `./run_apptainer plots/trend.py --directory results --all --plot aggregate` | `results/model_dataset_accuracy_trend.pdf` |
-| Figure 4: top ten oblivion trajectories | `./run_apptainer plots/histogram_oblivion_time.py --directory results --all --plot top-oblivion` | `results/top_oblivion_facts_heatmap.pdf` |
-
-### 2. Generate 1024-rollout endpoint pools
-
-Figures 5–7 and 11 require 1024 rollouts for both endpoints of each model–dataset pair. Run `base.py` and `post_trained.py` as above with `--num_rollouts 1024` and `--output_dir results/results_knowledge_recovery_scaling_1024`, for all three datasets. The exact endpoint filenames expected by the analysis are defined in `BOUNDARY_PAIRS` in `analysis/knowledge_recovery_scaling.py`:
-
-| Model | Base JSON filename | Final JSON filename |
-| --- | --- | --- |
-| Olmo-3-7B | `allenai__Olmo-3-1025-7B.base.json` | `allenai__Olmo-3-7B-Think.post_trained.json` |
-| SmolLM3-3B | `lc-4k-to-32k-step-4000.base.json` | `HuggingFaceTB__SmolLM3-3B.post_trained.json` |
-| Qwen3.5-35B-A3B | `Qwen__Qwen3.5-35B-A3B-Base.base.json` | `Qwen__Qwen3.5-35B-A3B-Think.post_trained.json` |
-
-Each filename must be under its dataset subdirectory; the base and final files must have the same facts in the same order. For Qwen thinking inference, pass `--enable_thinking true` to `post_trained.py`. The recovery analysis also uses the Olmo and SmolLM3 128-rollout endpoint files from step 1 for curve fitting.
-
-```bash
-./run_apptainer analysis/knowledge_recovery_scaling.py
-./run_apptainer plots/knowledge_recovery_scaling.py \
-  --plot multiplier-recovery --plot certified-pooled
-```
-
-The first selected plot is Figure 5 (`results/knowledge_recovery_scaling/knowledge_recovery_scaling_forgetting_recovery_multiplier_average.pdf`); the second is Figure 6b (`results/knowledge_recovery_scaling/knowledge_recovery_scaling_certified_forgetting_all_facts_pooled.pdf`).
-
-Figures 7 and 11 compare labels from two disjoint groups of `k` rollouts, repeated 20 times. They use the same 1024-rollout endpoints:
-
-```bash
-./run_apptainer analysis/metric_consistency.py
-./run_apptainer plots/metric_consistency.py
-```
-
-This writes `results/metric_consistency/metric_consistency_aggregate.pdf` (Figure 7) and `results/metric_consistency/metric_consistency_grid.pdf` (Figure 11). The random split is seeded, and the intermediate `metric_consistency.json` records the settings.
-
-### 3. Simulate the certified-bound figures
-
-Figures 6a, 6c, and 10 use binomial simulation and do not need model rollouts. Generate separate inputs for the bound-tightness and matched-budget yield panels, then draw both:
-
-```bash
-./run_apptainer analysis/certified_bound_validation.py
-./run_apptainer analysis/certified_bound_validation_matched_yield.py
-./run_apptainer plots/certified_bound_validation.py \
-  --plot tightness --plot matched-yield
-```
-
-Figure 6a is `results/certified_bound_validation/certified_bound_validation_tightness.pdf`; Figure 6c is `results/certified_bound_validation/certified_bound_validation_matched_yield.pdf`. For the independent base/post budget grid in Figure 10:
-
-```bash
-./run_apptainer analysis/certified_bound_validation_independent_budget.py
-./run_apptainer plots/certified_bound_independent_budget.py
-```
-
-This writes `results/certified_bound_validation/certified_bound_independent_budget_heatmap.pdf`.
-
-### 4. Compare checkpoint trajectories with a stationary null
-
-The nine 128-rollout `trend.json` files from step 1 feed the stationary-binomial simulation. The analysis writes the budget artifact consumed by the plotter:
-
-```bash
-./run_apptainer analysis/binomial_sampling.py \
-  --output-directory results/stationary_null_budget \
+python analysis/trend.py --directory results --all
+python plots/trend.py --directory results --all --plot delta-from-min
+python plots/trend.py --directory results --all --plot aggregate
+python plots/histogram_oblivion_time.py --directory results --all --plot top-oblivion
+python analysis/binomial_sampling.py --output-directory results/stationary_null_budget \
   --stationary-budget-output results/stationary_null_budget/stationary_null_budget.json
-./run_apptainer plots/stationary_budget.py
+python plots/stationary_budget.py
+python analysis/window_certified_loss.py
 ```
 
-The plotter writes `results/stationary_null_budget/stationary_null_budget_adjacent_rms.pdf` (Figure 8) and `results/stationary_null_budget/stationary_null_budget_forgotten_reappeared.pdf` (Figure 9).
+The first three plots show recall relative to each fact’s minimum, aggregate accuracy, and the longest gaps in recall. The stationary null compares observed fluctuations and forget-and-reappear rates with binomial sampling at fixed recall probabilities.
 
-### Paper tables
+### Forget-and-reappear events
 
-The trajectory summaries feed `analysis/binomial_sampling.py` for Tables 3–4 and `analysis/window_certified_loss.py` for Table 5. The latter writes `results/window_certified_loss/table5.json`. The 1024-rollout recovery analysis provides the source data for Table 7; `analysis/certified_removal_table.py` prints its LaTeX rows. These tables have no figure-generation command.
+```bash
+python analysis/fr_event_tests.py
+python analysis/fr_event_tests.py --exclude-greedy
+python analysis/fr_split_half_attribution.py
+```
 
-## Repository layout
+The first command tests both sides of each zero-success run and reports Benjamini–Hochberg adjustments by model and dataset and across all events. Event selection uses the same observations, so interpret these tests as a sensitivity check. The other two commands also need the individual checkpoint JSON files. The last uses 20 splits of 64 rollouts for selection and 64 for measurement. Use its within-stage results for the appendix table.
 
-- `data/`: benchmark inputs used in the paper.
-- `base.py`, `post_trained.py`, `fine_tuned.py`, `train.py`: evaluation and math SFT entry points.
-- `analysis/`: computations for the paper's main and appendix results.
-- `plots/`: figure generation code.
-- `results/`: generated locally when evaluation and analysis commands run; excluded from the submission.
-- `src/`: shared generation and judging utilities.
+The full K2 trajectory uses answers scored after removing leaked reasoning. The historical greedy-free event and split-half attribution tables used the earlier K2 labels. Repeating those analyses with the corrected labels can change the counts.
+
+## 1,024-rollout endpoints
+
+Use the same datasets, question order, and generation settings. Set `--num_rollouts 1024 --store_model_answers false` for compact correctness files. Set `--output_dir` to `results/results_knowledge_recovery_scaling_1024`. The Qwen thinking run has its own directory below.
+
+| Model | Base filename | Final filename |
+| --- | --- | --- |
+| Olmo | `allenai__Olmo-3-1025-7B.base.json` | `allenai__Olmo-3-7B-Think.post_trained.json` |
+| SmolLM3 | `lc-4k-to-32k-step-4000.base.json` | `HuggingFaceTB__SmolLM3-3B.post_trained.json` |
+| Qwen | `Qwen__Qwen3.5-35B-A3B-Base.base.json` | `Qwen__Qwen3.5-35B-A3B-Think.post_trained.json` |
+
+For Olmo and SmolLM3, retain the original 128-rollout endpoints for curve fitting. To reuse them as the first 128 labels, generate the remaining block in a separate directory with `--rollout_offset 128 --num_rollouts 896 --store_model_answers false`. Combine the files with `python scripts/merge_rollout_blocks.py --prefix "$PREFIX" --suffix "$SUFFIX" --output "$OUTPUT"`, where the variables are the two input JSON paths and the destination JSON path.
+
+For Qwen with thinking enabled, delay plain-text stop strings until after reasoning. This prevents phrases such as “Answer:” inside a reasoning trace from terminating generation. Repeat this example on each dataset, adapting GPU parallelism to the allocation.
+
+```bash
+./run_apptainer post_trained.py --model Qwen/Qwen3.5-35B-A3B \
+  --dataset entity_questions --num_engines 1 --tensor_parallel_size 4 \
+  --num_rollouts 1024 --store_model_answers false --enable_thinking true \
+  --defer_reasoning_stops true --max_model_len 40960 --phase_one_max_tokens 32768 \
+  --output_dir results/results_knowledge_recovery_scaling_deferred_stops/merged_1024
+```
+
+### Recovery, certification, and label agreement
+
+```bash
+python analysis/knowledge_recovery_scaling.py
+python plots/knowledge_recovery_scaling.py --plot multiplier-recovery --plot certified-pooled
+python analysis/certified_removal_table.py
+python analysis/split_half_forgetting_validation.py
+python plots/split_half_forgetting_validation.py
+python analysis/greedy_free_certified_bootstrap.py --bootstraps 500
+python analysis/certified_multiplicity_simulation.py
+```
+
+The scaling analysis writes the manifest used by the loss table and audit. The split-half analysis compares two disjoint rollout groups over 20 repetitions. The manuscript uses `split_half_forgetting_validation_v2_all_pairs.pdf` and `split_half_forgetting_validation_v2_pairs.pdf` in `results/split_half_forgetting_validation/`. The last two commands check sensitivity to the greedy rollout and estimate false certifications across many facts.
+
+For the thinking ablation, add SmolLM3 with `--enable_thinking true` and Qwen with `--enable_thinking false` under `results/results_knowledge_recovery_scaling_1024`. Run `python analysis/thinking_off_rebuttal_tables.py` to print fallback rates, recovery, and certified counts. At 1,024 rollouts, the paper reports 250 versus 267 certified facts for SmolLM3 and 185 versus 214 for Qwen, with thinking on versus off.
+
+### Bound simulations without model outputs
+
+```bash
+python analysis/certified_bound_validation.py
+python analysis/certified_bound_validation_matched_yield.py
+python plots/certified_bound_validation.py --plot tightness --plot matched-yield
+python analysis/certified_bound_validation_independent_budget.py
+python plots/certified_bound_independent_budget.py
+```
+
+## K2-Horizon at 375B
+
+Use the four revisions of `IFM/K2-Horizon-375B-A23B` shown below. Store each checkpoint in an absolute directory ending in its revision name. Run each on all three datasets. The reported setup used one engine across 32 GPUs with the vLLM 0.32 inference image.
+
+| Stage | 375B | Matching 7B |
+| --- | --- | --- |
+| Mid-training | `mid_4_6000` | `mid_4_10000` |
+| Merged RL | `rl_merged` | `rl_merged` |
+| First SFT | `sft_1_2400` | `sft_1_10000` |
+| Final | `main` | `main` |
+
+```bash
+apptainer build --fakeroot fkr-vllm-0.32.0-cu129.sif apptainer-vllm-0.32.def
+FKR_IMAGE="$PWD/fkr-vllm-0.32.0-cu129.sif" ./run_apptainer post_trained.py \
+  --model "$FKR_CACHE_PARENT/IFM__K2-Horizon-375B-A23B/mid_4_6000" \
+  --dataset entity_questions --ray_address auto --num_engines 1 \
+  --tensor_parallel_size 4 --pipeline_parallel_size 8 --enable_expert_parallel true \
+  --max_num_seqs 2048 --prompts_per_batch 32 --num_rollouts 128 \
+  --max_model_len 40960 --phase_one_max_tokens 32768 --final_answer_max_tokens 128 \
+  --reasoning_effort low --enable_thinking false --store_model_answers true \
+  --output_dir results/results_k2_horizon_375b_checkpoints
+python analysis/k2_horizon_375b_tables.py --answers-375b cut
+```
+
+The final command needs the 12 completed 375B files, the matched 7B answer files, and the three full 7B trend summaries. Check the reported coverage before using the tables. Incomplete runs use only the shared prefix. Both models are scored after the first K2 closing marker. Corrected exact-match labels are reused. Older files require the original answer text for rescoring. Outputs go to `results/k2_horizon_analysis/`.
