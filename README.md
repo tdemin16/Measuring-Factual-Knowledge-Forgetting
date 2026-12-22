@@ -1,4 +1,24 @@
-# Did Your LLM Really Forget? Measuring Factual Recall During LLM Post-Training
+<h1 align="center">
+Did Your LLM Really Forget?<br>
+Measuring Factual Recall During LLM Post-Training
+</h1>
+
+<div align="center">
+
+#### [Thomas De Min](https://scholar.google.com/citations?user=fnh_i0cAAAAJ), [Dawid Jan Kopiczko](https://scholar.google.com/citations?user=neYsS3oAAAAJ), [Stéphane Lathuilière](https://scholar.google.fr/citations?user=xllguWMAAAAJ),<br>[Elisa Ricci](https://scholar.google.com/citations?user=xf1T870AAAAJ), [Massimiliano Mancini](https://scholar.google.com/citations?user=bqTPA8kAAAAJ), and [Yuki M. Asano](https://yukimasano.github.io/)
+
+[![Paper on OpenReview](https://img.shields.io/badge/Paper-OpenReview-B31B1B.svg)](https://openreview.net/forum?id=kbMlZBRXVn)
+[![GitHub repository](https://img.shields.io/badge/GitHub-Repository-black?logo=github)](https://github.com/tdemin16/Measuring-Factual-Knowledge-Forgetting)
+
+<p align="center">
+  <img src="assets/teaser.png" width="100%" alt="Aggregate accuracy can mask gains and losses. Two checkpoints can miss fluctuations, and sampling can change whether a fact appears forgotten. We bound knowledge loss using recall probabilities.">
+</p>
+
+</div>
+
+> **Abstract.** *Post-training shapes LLM behavior, e.g., by aligning models with user preferences and scaling test-time compute through long reasoning trajectories. While post-training rarely teaches models new facts about the world, it might induce forgetting of factual knowledge acquired during pretraining. Previous studies of this phenomenon either rely on aggregate measures that mask individual facts or compare only two checkpoints. We propose a different way to approach this problem, investigating how the probability of recalling individual facts is altered across the entire post-training trajectory. Using repeated rollouts across intermediate checkpoints, we show that individual facts' recall probabilities fluctuate substantially during post-training, repeatedly increasing and decreasing even when aggregate accuracy remains relatively stable. Although changes in the underlying probability of recalling each fact largely explain the magnitude of these fluctuations, sampling variability alone produces a large share of disappearances and reappearances. Thus, we show that prior methods can substantially overestimate persistent knowledge loss. Finally, we derive a certified lower bound on factual knowledge loss, measured in bits. We show that our metric is more consistent than existing ones and can be easily extended to account for recall fluctuations.*
+
+## Reproducing the results
 
 This repository evaluates factual recall across language model checkpoints. It includes the three benchmark inputs, generation and judging code, statistical analyses, and plotting scripts. Model weights, rollout pools, and generated results are separate.
 
