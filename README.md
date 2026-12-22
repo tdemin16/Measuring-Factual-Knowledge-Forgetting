@@ -20,11 +20,12 @@ Measuring Factual Recall During LLM Post-Training
 
 ## Reproducing the results
 
-This repository evaluates factual recall across language model checkpoints. It includes the three benchmark inputs, generation and judging code, statistical analyses, and plotting scripts. Model weights, rollout pools, and generated results are separate.
+This repository evaluates factual recall across language model checkpoints. It includes the three benchmark inputs, generation and judging code, statistical analyses, and plotting scripts.
 
 - For the checkpoint trajectories and stationary null, start with [128-rollout trajectories](#128-rollout-trajectories).
 - For recovery, certified loss, and thinking-mode comparisons, see [1,024-rollout endpoints](#1024-rollout-endpoints).
 - For the four-stage comparison, see [K2-Horizon at 375B](#k2-horizon-at-375b).
+- For the false-negative analysis, see [Exact-match sensitivity](#exact-match-sensitivity).
 
 ## Environment
 
@@ -94,7 +95,7 @@ python analysis/fr_split_half_attribution.py
 
 The first command tests both sides of each zero-success run and reports Benjamini–Hochberg adjustments by model and dataset and across all events. Event selection uses the same observations, so interpret these tests as a sensitivity check. The other two commands also need the individual checkpoint JSON files. The last uses 20 splits of 64 rollouts for selection and 64 for measurement. Use its within-stage results for the appendix table.
 
-The full K2 trajectory uses answers scored after removing leaked reasoning. The historical greedy-free event and split-half attribution tables used the earlier K2 labels. Repeating those analyses with the corrected labels can change the counts.
+Use final-answer labels for the full K2 trajectory. For the greedy-free and split-half K2 results in the appendix, use labels computed on the original responses before stripping reasoning.
 
 ## 1,024-rollout endpoints
 
@@ -133,6 +134,25 @@ python analysis/certified_multiplicity_simulation.py
 The scaling analysis writes the manifest used by the loss table and audit. The split-half analysis compares two disjoint rollout groups over 20 repetitions. The manuscript uses `split_half_forgetting_validation_v2_all_pairs.pdf` and `split_half_forgetting_validation_v2_pairs.pdf` in `results/split_half_forgetting_validation/`. The last two commands check sensitivity to the greedy rollout and estimate false certifications across many facts.
 
 For the thinking ablation, add SmolLM3 with `--enable_thinking true` and Qwen with `--enable_thinking false` under `results/results_knowledge_recovery_scaling_1024`. Run `python analysis/thinking_off_rebuttal_tables.py` to print fallback rates, recovery, and certified counts. At 1,024 rollouts, the paper reports 250 versus 267 certified facts for SmolLM3 and 185 versus 214 for Qwen, with thinking on versus off.
+
+### Exact-match sensitivity
+
+Use the 128-rollout checkpoint files with `--store_model_answers true --use_llm_as_judge false`. For Olmo and SmolLM3, use those same rollouts as the first 128 entries of the 1,024-rollout pools. After generating the trends and scaling manifest, sample up to 1,000 rejected answers from each group with seed 42. The two groups cover facts with at least one bit of certified loss and facts that disappear and reappear.
+
+```bash
+python scripts/exact_match_false_negative_audit.py --targeted --dry-run
+```
+
+Set `AUDIT_RUN` to the printed `run_directory`. Validate the sample locally, then use an authenticated Codex CLI to send answer and reference pairs to the judge. Run the judging command once for the pilot and again for the remaining pairs.
+
+```bash
+python scripts/exact_match_false_negative_audit.py --resume "$AUDIT_RUN" --validate-only
+python scripts/exact_match_false_negative_audit.py --resume "$AUDIT_RUN" --jobs 4
+python scripts/exact_match_false_negative_audit.py --resume "$AUDIT_RUN" --jobs 4
+python analysis/exact_match_sensitivity_tables.py --run "$AUDIT_RUN"
+```
+
+The last command recomputes Figure 6b after excluding facts with at least one equivalent answer in the supplied judgments. Repeat `--run` to combine completed runs. The counts before and after exclusion are in `$AUDIT_RUN/sensitivity/exact_match_sensitivity_tables.md`.
 
 ### Bound simulations without model outputs
 
