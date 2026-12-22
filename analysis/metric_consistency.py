@@ -19,6 +19,7 @@ if __package__ in (None, ""):
 
 from analysis.knowledge_recovery_scaling import (
     BOUNDARY_PAIRS,
+    endpoint_path,
     DATASET_LABELS,
     clopper_pearson_lower_bound,
     clopper_pearson_upper_bound,
@@ -96,7 +97,7 @@ def main() -> None:
     for model_key, spec in BOUNDARY_PAIRS.items():
         for dataset_key, dataset_label in DATASET_LABELS.items():
             paths = [
-                args.directory / dataset_key / spec["endpoints"][endpoint]
+                endpoint_path(spec, args.directory, dataset_key, endpoint)
                 for endpoint in ("base", "final")
             ]
             endpoints = [load_prefix_counts(path, budgets=(), include_outcomes=True) for path in paths]

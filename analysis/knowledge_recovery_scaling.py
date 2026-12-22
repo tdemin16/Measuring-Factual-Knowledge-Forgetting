@@ -34,7 +34,7 @@ DEFAULT_BUDGETS = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024)
 DEFAULT_FIT_BUDGETS = (1, 2, 4, 8, 16, 32, 64, 128)
 DEFAULT_TEST_BUDGETS = (256, 512, 1024)
 DEFAULT_FIT_CUTOFFS = (128,)
-DEFAULT_BOOTSTRAPS = 500
+DEFAULT_BOOTSTRAPS = 100  # As in the paper manifest.
 DEFAULT_SEED = 20_260_810
 DEFAULT_WORKERS = min(6, os.cpu_count() or 1)
 PARAMETER_NAMES = ("alpha", "beta", "pi_zero", "asymptote")
@@ -71,6 +71,9 @@ CERTIFIED_TRAJECTORY_TAU = {
     for model_key, sigma in CERTIFIED_TRAJECTORY_SIGMA.items()
 }
 CERTIFIED_TRAJECTORY_TAU["qwen3_5_35b_a3b"] = 0.02
+# Rebuttal: Qwen post-trained with thinking disabled uses the same tau as the
+# thinking run so the certified counts are directly comparable.
+CERTIFIED_TRAJECTORY_TAU["qwen3_5_35b_a3b_nothink"] = 0.02
 CERTIFIED_TRAJECTORY_BUDGETS = {
     model_key: math.floor(
         math.log(CERTIFIED_REMOVAL_ALPHA) / math.log1p(-tau)
@@ -109,8 +112,34 @@ BOUNDARY_PAIRS = {
             "base": "Qwen__Qwen3.5-35B-A3B-Base.base.json",
             "final": "Qwen__Qwen3.5-35B-A3B-Think.post_trained.json",
         },
+        # Camera-ready: regenerated with --defer_reasoning_stops True, because
+        # plain-text stop strings had truncated the thinking traces.
+        "endpoint_roots": {
+            "final": "results/results_knowledge_recovery_scaling_deferred_stops/merged_1024",
+        },
     },
 }
+# Boundaries outside the paper's default set.  Kept separate so that modules
+# iterating ``BOUNDARY_PAIRS`` (e.g. split-half validation) are unaffected.
+EXTRA_BOUNDARY_PAIRS = {
+    "qwen3_5_35b_a3b_nothink": {
+        "label": "Qwen3.5-35B-A3B (no think)",
+        "fit_root": "results/results_knowledge_recovery_scaling_1024",
+        "fit_rollout_limit": 128,
+        "endpoints": {
+            "base": "Qwen__Qwen3.5-35B-A3B-Base.base.json",
+            "final": "Qwen__Qwen3.5-35B-A3B.post_trained.json",
+        },
+    },
+}
+ALL_BOUNDARY_PAIRS = {**BOUNDARY_PAIRS, **EXTRA_BOUNDARY_PAIRS}
+DEFAULT_MODELS = tuple(BOUNDARY_PAIRS)
+
+
+def endpoint_path(spec: dict[str, Any], root: Path, dataset_key: str, label: str) -> Path:
+    """Return an endpoint artifact path; ``endpoint_roots`` overrides ``root``."""
+    endpoint_root = Path(spec.get("endpoint_roots", {}).get(label, root))
+    return endpoint_root / dataset_key / spec["endpoints"][label]
 
 
 @dataclass(frozen=True)
@@ -2033,24 +2062,27 @@ def analyze(
     bootstraps: int,
     seed: int,
     workers: int = DEFAULT_WORKERS,
+    models: tuple[str, ...] = DEFAULT_MODELS,
 ) -> dict[str, Any]:
-    """Analyze all boundaries with separate fit and held-out test pools."""
+    """Analyze the selected boundaries with separate fit and held-out test pools."""
     if workers < 1:
         raise ValueError("workers must be positive")
     jobs = []
     prefix_cache: dict[Path, PrefixCounts] = {}
     labels = ("base", "final")
-    for model_key, spec in BOUNDARY_PAIRS.items():
+    unknown = [key for key in models if key not in ALL_BOUNDARY_PAIRS]
+    if not models or unknown:
+        raise ValueError(f"Unknown or empty model selection: {unknown}")
+    selected_pairs = {key: ALL_BOUNDARY_PAIRS[key] for key in models}
+    for model_key, spec in selected_pairs.items():
         fit_root = Path(spec["fit_root"])
         fit_limit = spec.get("fit_rollout_limit")
         for dataset_key, dataset_label in DATASET_LABELS.items():
             test_endpoint_paths = tuple(
-                directory / dataset_key / spec["endpoints"][label]
-                for label in labels
+                endpoint_path(spec, directory, dataset_key, label) for label in labels
             )
             fit_endpoint_paths = tuple(
-                fit_root / dataset_key / spec["endpoints"][label]
-                for label in labels
+                endpoint_path(spec, fit_root, dataset_key, label) for label in labels
             )
             # Keep the historical fit/test source design intact.  Prefix
             # parsing is shared only when the two views intentionally name the
@@ -2132,7 +2164,7 @@ def analyze(
             "observation_distribution": "binomial",
             "asymptote": "1 - pi_zero",
         },
-        "boundary_pairs": BOUNDARY_PAIRS,
+        "boundary_pairs": selected_pairs,
         "validation_summary": validation,
         "promising": short_range_promising,
         "assessment": {
@@ -2189,6 +2221,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bootstraps", type=int, default=DEFAULT_BOOTSTRAPS)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=tuple(ALL_BOUNDARY_PAIRS),
+        default=list(DEFAULT_MODELS),
+        help="boundary pairs to analyze, in output order",
+    )
     return parser.parse_args()
 
 
@@ -2206,6 +2245,7 @@ def main() -> None:
         args.bootstraps,
         args.seed,
         args.workers,
+        models=tuple(args.models),
     )
     write_json(payload, args.output)
     print(f"Wrote analysis to {args.output}")
