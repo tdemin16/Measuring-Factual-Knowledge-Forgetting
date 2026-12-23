@@ -9,6 +9,7 @@ Measuring Factual Recall During LLM Post-Training
 
 [![Paper on OpenReview](https://img.shields.io/badge/Paper-OpenReview-B31B1B.svg)](https://openreview.net/forum?id=kbMlZBRXVn)
 [![GitHub repository](https://img.shields.io/badge/GitHub-Repository-black?logo=github)](https://github.com/tdemin16/Measuring-Factual-Knowledge-Forgetting)
+[![PyPI](https://img.shields.io/pypi/v/measuring-forgetting?logo=pypi)](https://pypi.org/project/measuring-forgetting/)
 
 <p align="center">
   <img src="assets/teaser.png" width="100%" alt="Aggregate accuracy can mask gains and losses. Two checkpoints can miss fluctuations, and sampling can change whether a fact appears forgotten. We bound knowledge loss using recall probabilities.">
@@ -22,9 +23,10 @@ Measuring Factual Recall During LLM Post-Training
 
 Compute Clopper–Pearson bounds and certified knowledge loss directly from
 correct-answer counts, without installing the model evaluation environment.
+Available on [PyPI](https://pypi.org/project/measuring-forgetting/).
 
 ```bash
-pip install ./package
+pip install measuring_forgetting
 ```
 
 ```python

@@ -6,11 +6,13 @@ certified factual knowledge loss estimator from
 
 ## Installation
 
-From the paper repository root:
+Install from [PyPI](https://pypi.org/project/measuring-forgetting/):
 
 ```bash
-pip install ./package
+pip install measuring_forgetting
 ```
+
+For a local source checkout, run `pip install ./package` from the paper repository root.
 
 Only NumPy and SciPy are required at runtime; no model, GPU, or generation
 framework is needed.
