@@ -1,0 +1,15 @@
+[build-system]
+requires = ["uv_build>=0.10.0,<0.11"]
+build-backend = "uv_build"
+
+[project]
+name = "measuring_forgetting"
+version = "0.1.0"
+description = "Clopper–Pearson confidence bounds and certified factual recall loss"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "scipy>=1.9"]
+
+[project.urls]
+Repository = "https://github.com/tdemin16/Measuring-Factual-Knowledge-Forgetting"
+Paper = "https://openreview.net/forum?id=kbMlZBRXVn"

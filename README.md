@@ -18,6 +18,32 @@ Measuring Factual Recall During LLM Post-Training
 
 > **Abstract.** *Post-training shapes LLM behavior, e.g., by aligning models with user preferences and scaling test-time compute through long reasoning trajectories. While post-training rarely teaches models new facts about the world, it might induce forgetting of factual knowledge acquired during pretraining. Previous studies of this phenomenon either rely on aggregate measures that mask individual facts or compare only two checkpoints. We propose a different way to approach this problem, investigating how the probability of recalling individual facts is altered across the entire post-training trajectory. Using repeated rollouts across intermediate checkpoints, we show that individual facts' recall probabilities fluctuate substantially during post-training, repeatedly increasing and decreasing even when aggregate accuracy remains relatively stable. Although changes in the underlying probability of recalling each fact largely explain the magnitude of these fluctuations, sampling variability alone produces a large share of disappearances and reappearances. Thus, we show that prior methods can substantially overestimate persistent knowledge loss. Finally, we derive a certified lower bound on factual knowledge loss, measured in bits. We show that our metric is more consistent than existing ones and can be easily extended to account for recall fluctuations.*
 
+## Python package
+
+Compute Clopper–Pearson bounds and certified knowledge loss directly from
+correct-answer counts, without installing the model evaluation environment.
+
+```bash
+pip install ./package
+```
+
+```python
+from measuring_forgetting import (
+    clopper_pearson_lower_bound,
+    clopper_pearson_upper_bound,
+    clopper_pearson_interval,
+    certified_knowledge_loss,
+)
+
+print(clopper_pearson_lower_bound(64, 128))  # 0.410376...
+print(clopper_pearson_upper_bound(0, 128))   # 0.028408...
+print(clopper_pearson_interval(64, 128))
+print(certified_knowledge_loss(64, 128, 0, 128))  # 3.853 bits
+```
+
+See the [package documentation](package/README.md) for batch evaluations,
+unequal rollout budgets, confidence levels, and planning zero-success budgets.
+
 ## Reproducing the results
 
 This repository evaluates factual recall across language model checkpoints. It includes the three benchmark inputs, generation and judging code, statistical analyses, and plotting scripts.
